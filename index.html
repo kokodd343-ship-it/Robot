@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>رفيق المكتب</title>
+<style>
+html,body{margin:0;height:100%;background:#14213d;color:#f1faee;font-family:system-ui,sans-serif;overflow:hidden}
+#face{height:100%;display:flex;gap:10vw;align-items:center;justify-content:center;direction:ltr;transition:transform .15s}
+.eye{width:24vw;height:34vw;max-height:60vh;background:#a8f0d1;border-radius:45%;transition:transform .12s}
+.blink .eye{transform:scaleY(.08)}
+.sleep .eye{transform:scaleY(.15);opacity:.5}
+#bar{position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));left:16px;right:16px;text-align:center}
+button{font:inherit;font-size:18px;padding:12px 28px;border:0;border-radius:12px;background:#f1faee;color:#14213d}
+video{display:none}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="face"><div class="eye"></div><div class="eye"></div></div>
+<div id="bar"><p id="msg">اضغطي وخلي الجوال قدامك</p><button id="go">تشغيل الكاميرا</button></div>
+<video id="cam" playsinline muted></video>
+<script type="module">
+const $=id=>document.getElementById(id), face=$('face'), cam=$('cam'), msg=$('msg');
+(function blink(){setTimeout(()=>{face.classList.add('blink');setTimeout(()=>face.classList.remove('blink'),140);blink()},2000+Math.random()*3000)})();
+
+$('go').onclick=async()=>{
+  const btn=$('go'); btn.disabled=true; msg.textContent='لحظة، جاري التجهيز';
+  try{
+    cam.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});
+    await cam.play();
+    const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const {FaceDetector,FilesetResolver}=await import(base+'/vision_bundle.mjs');
+    const files=await FilesetResolver.forVisionTasks(base+'/wasm');
+    const detector=await FaceDetector.createFromOptions(files,{
+      baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite'},
+      runningMode:'VIDEO'});
+    $('bar').hidden=true;
+    let seen=performance.now(), last=-1;
+    (function loop(){
+      if(cam.currentTime!==last){
+        last=cam.currentTime;
+        const d=detector.detectForVideo(cam,performance.now()).detections[0];
+        if(d){
+          const b=d.boundingBox;
+          // من -1 إلى 1، وبعدين نرسلها لمحركات ESP32
+          const x=1-2*(b.originX+b.width/2)/cam.videoWidth;
+          const y=2*(b.originY+b.height/2)/cam.videoHeight-1;
+          face.style.transform=`translate(${x*12}vw,${y*12}vh)`;
+          seen=performance.now();
+        }
+        face.classList.toggle('sleep',performance.now()-seen>4000);
+      }
+      requestAnimationFrame(loop);
+    })();
+    navigator.wakeLock?.request('screen').catch(()=>{});
+  }catch(e){
+    msg.textContent='ما اشتغلت الكاميرا. افتحي الرابط في Safari أو Chrome واسمحي بالكاميرا';
+    btn.disabled=false;
+  }
+};
+</script>
+</body>
+</html>
