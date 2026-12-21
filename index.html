@@ -14,6 +14,15 @@ html,body{margin:0;height:100%;background:#14213d;color:#f1faee;font-family:syst
 .sad .eye:first-child{clip-path:polygon(0 45%,100% 0,100% 100%,0 100%)}
 .sad .eye:last-child{clip-path:polygon(0 0,100% 45%,100% 100%,0 100%)}
 .sleep .eye{height:5vw;opacity:.5}
+.wow .eye{width:22vw;height:22vw;border-radius:50%;background:#ffe8a3}
+.love .eye{background:#ff8fab;border-radius:50% 50% 45% 45%/35% 35% 65% 65%}
+.think .eye{height:16vw}.think .eye:last-child{height:28vw}
+.angry .eye{background:#ff6b6b;height:22vw}
+.angry .eye:first-child{clip-path:polygon(0 0,100% 45%,100% 100%,0 100%)}
+.angry .eye:last-child{clip-path:polygon(0 45%,100% 0,100% 100%,0 100%)}
+.talking .eye{animation:talk .35s infinite alternate}
+@keyframes talk{to{scale:1.06 .86}}
+@media (prefers-reduced-motion:reduce){.talking .eye{animation:none}}
 .blink .eye{transform:scaleY(.08)}
 #bar{position:fixed;bottom:calc(12px + env(safe-area-inset-bottom));left:8px;right:8px;text-align:center}
 button{font:inherit;font-size:16px;margin:3px;padding:10px 16px;border:0;border-radius:12px;background:#f1faee;color:#14213d}
@@ -28,6 +37,7 @@ video{display:none}
   <button id="go">تشغيل</button>
   <div id="tools" hidden>
     <button id="talk">كلميني</button>
+    <button id="key">المفتاح</button>
     <button data-m="happy">فرح</button>
     <button data-m="sad">زعل</button>
     <button data-m="sleep">نعاس</button>
@@ -37,11 +47,13 @@ video{display:none}
 <script type="module">
 const $=id=>document.getElementById(id), face=$('face'), cam=$('cam'), msg=$('msg');
 let held=0;
-function mood(m,ms=3000){face.classList.remove('happy','sad','sleep');if(m)face.classList.add(m);held=performance.now()+ms}
-function say(t){
-  msg.textContent=t;
-  speechSynthesis.cancel();
+function mood(m,ms=3000){face.classList.remove('happy','sad','sleep','wow','love','think','angry');if(m)face.classList.add(m);held=performance.now()+ms}
+const moods={'فرح':'happy','زعل':'sad','تعجب':'wow','حب':'love','تفكير':'think','غضب':'angry'};
+function say(t,m,add){
+  if(!add)speechSynthesis.cancel();
   const u=new SpeechSynthesisUtterance(t);u.lang='ar-SA';u.pitch=1.4;
+  u.onstart=()=>{msg.textContent=t;if(m!==undefined)mood(m);face.classList.add('talking');held=performance.now()+60000};
+  u.onend=u.onerror=()=>{face.classList.remove('talking');held=performance.now()+1500};
   speechSynthesis.speak(u);
 }
 (function blink(){setTimeout(()=>{face.classList.add('blink');setTimeout(()=>face.classList.remove('blink'),140);blink()},2000+Math.random()*3000)})();
@@ -53,14 +65,35 @@ document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{
 
 // الردود: الكلمة اللي تنسمع، وش يقول، والتعبير
 const replies=[
-  [/السلام/,'وعليكم السلام','happy'],
-  [/هلا|مرحبا|اهلا|أهلا/,'يا هلا والله','happy'],
-  [/كيف|أخبارك|اخبارك/,'تمام دامك بخير','happy'],
-  [/اسمك/,'أنا رفيق المكتب','happy'],
-  [/الساعة/,()=>'الساعة '+new Date().toLocaleTimeString('ar-SA',{hour:'numeric',minute:'2-digit'}),''],
-  [/نام|تصبح/,'تصبحين على خير','sleep'],
-  [/باي|مع السلامة/,'لا تطولين علي','sad']
+  [/الساعة/,()=>'الساعة '+new Date().toLocaleTimeString('ar-SA',{hour:'numeric',minute:'2-digit'}),'']
 ];
+const history=[];
+const askKey=()=>{const k=prompt('الصقي مفتاح Gemini');if(k)localStorage.setItem('gk',k.trim());return k&&k.trim()};
+$('key').onclick=askKey;
+async function think(text){
+  const key=localStorage.getItem('gk');
+  if(!key){say('اضغطي المفتاح وحطي مفتاحك أول');return}
+  history.push({role:'user',parts:[{text}]});
+  msg.textContent='أفكر...';mood('think',20000);
+  try{
+    const res=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',{
+      method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},
+      body:JSON.stringify({
+        systemInstruction:{parts:[{text:'أنت رفيق مكتب لطيف. رد باللهجة السعودية، بجملة أو جملتين، بدون رموز أو إيموجي. ابدأ كل جملة بوسم يناسب معناها: [فرح] للأخبار الحلوة، [زعل] للمحزنة، [تعجب] للمفاجآت، [حب] للمديح واللطف، [تفكير] للأسئلة، [غضب] للظلم والإزعاج، ولا تكتب جملة بدون وسم.'}]},
+        contents:history.slice(-11)})});
+    if(!res.ok)throw new Error(res.status);
+    const data=await res.json();
+    const out=data.candidates[0].content.parts.map(p=>p.text||'').join('');
+    history.push({role:'model',parts:[{text:out}]});
+    speechSynthesis.cancel();
+    const parts=out.split(/(?=\[)/).filter(p=>p.trim());
+    parts.forEach(p=>{
+      const tag=(p.match(/\[(.*?)\]/)||[])[1];
+      const words=p.replace(/\[.*?\]/g,'').trim();
+      if(words)say(words,moods[tag]||'happy',true);
+    });
+  }catch(e){history.pop();msg.textContent='ما قدرت أرد، خطأ '+e.message}
+}
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 if(!SR)$('talk').hidden=true;
 $('talk').onclick=()=>{
@@ -70,7 +103,7 @@ $('talk').onclick=()=>{
     const t=e.results[0][0].transcript;
     const hit=replies.find(x=>x[0].test(t));
     if(hit){mood(hit[2]);say(typeof hit[1]==='function'?hit[1]():hit[1])}
-    else say('ما فهمت، عيدي');
+    else think(t);
   };
   r.onerror=()=>msg.textContent='ما سمعتك. تأكدي من إذن المايك';
   msg.textContent='أسمعك';
@@ -106,7 +139,7 @@ $('go').onclick=async()=>{
         }
         if(now>held){
           away=now-seen>6000;
-          face.classList.remove('happy','sad');
+          face.classList.remove('happy','sad','wow','love','think','angry');
           face.classList.toggle('sleep',away);
         }
       }
