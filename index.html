@@ -53,9 +53,45 @@ function say(t,m,add){
   if(!add)speechSynthesis.cancel();
   rec?.abort();
   const u=new SpeechSynthesisUtterance(t);u.lang='ar-SA';u.pitch=1.4;
-  u.onstart=()=>{msg.textContent=t;if(m!==undefined)mood(m);face.classList.add('talking');held=performance.now()+60000};
+  u.onstart=()=>{msg.textContent=t+voiceErr;if(m!==undefined)mood(m);face.classList.add('talking');held=performance.now()+60000};
   u.onend=u.onerror=()=>{face.classList.remove('talking');held=performance.now()+5000;awakeUntil=performance.now()+30000};
   speechSynthesis.speak(u);
+}
+let ac, chain=Promise.resolve(), pending=0, voiceErr='';
+// يصلح أطوال ملف WAV لو كانت غير صحيحة، لأن Safari ممكن يرفضه
+function fixWav(buf){
+  const v=new DataView(buf), tag=i=>String.fromCharCode(...new Uint8Array(buf,i,4));
+  if(tag(0)!=='RIFF')return buf;
+  v.setUint32(4,buf.byteLength-8,true);
+  for(let i=12;i+8<=buf.byteLength;){
+    if(tag(i)==='data'){v.setUint32(i+4,buf.byteLength-i-8,true);break}
+    i+=8+v.getUint32(i+4,true)+(v.getUint32(i+4,true)&1);
+  }
+  return buf;
+}
+// صوت فهد السعودي من Groq، وإذا تعذر يرجع لصوت الجوال
+function speakAI(text,m){
+  pending++;
+  chain=chain.then(async()=>{
+    try{
+      const res=await fetch('https://api.groq.com/openai/v1/audio/speech',{
+        method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+localStorage.getItem('gq')},
+        body:JSON.stringify({model:'canopylabs/orpheus-arabic-saudi',voice:'fahad',input:text.slice(0,200),response_format:'wav'})});
+      if(!res.ok)throw new Error(res.status+' '+(await res.text()).slice(0,120));
+      const src=ac.createBufferSource();
+      src.buffer=await ac.decodeAudioData(fixWav(await res.arrayBuffer()));
+      voiceErr='';
+      src.connect(ac.destination);
+      rec?.abort();await ac.resume();
+      msg.textContent=text;mood(m);face.classList.add('talking');held=performance.now()+60000;
+      await new Promise(done=>{src.onended=done;src.start()});
+      face.classList.remove('talking');held=performance.now()+5000;awakeUntil=performance.now()+30000;
+    }catch(e){
+      voiceErr=' (صوت فهد ما اشتغل: '+(e.message||e.name)+')';
+      say(text,m,true);
+      console.warn('صوت Groq',e.message);
+    }finally{pending--}
+  });
 }
 (function blink(){setTimeout(()=>{face.classList.add('blink');setTimeout(()=>face.classList.remove('blink'),140);blink()},2000+Math.random()*3000)})();
 let on=false,busy=false,rec=null,awakeUntil=0,forced='';
@@ -74,7 +110,7 @@ async function think(text){
       method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
       body:JSON.stringify({
         model:'openai/gpt-oss-120b',reasoning_effort:'low',response_format:{type:'json_object'},
-        messages:[{role:'system',content:'اسمك فهد، رفيق مكتب لطيف، ترد باللهجة السعودية بدون إيموجي. كمل السالفة واسأل أحيانا. أرجع JSON فقط بهذا الشكل: {"parts":[{"text":"...","mood":"..."}]} من جزء إلى ثلاثة أجزاء، كل جزء جملة قصيرة لها شعور واحد. mood واحد من: happy للفرح، laugh للضحك والمزح، love لكلام الحب، shy للمدح والإحراج، sad للحزن والمواساة، angry للغضب من ظلم فقط، wow للمفاجأة، think للتفكير والشرح، confused إذا ما فهمت، sleep للنوم والتعب، calm للكلام العادي. اختر الشعور حسب معنى الجملة نفسها.'},
+        messages:[{role:'system',content:'اسمك فهد، رفيق مكتب لطيف، ترد باللهجة السعودية بدون إيموجي. كمل السالفة واسأل أحيانا. أرجع JSON فقط بهذا الشكل: {"parts":[{"text":"...","mood":"..."}]} جزء أو جزأين، كل جزء جملة قصيرة أقل من 150 حرف لها شعور واحد. mood واحد من: happy للفرح، laugh للضحك والمزح، love لكلام الحب، shy للمدح والإحراج، sad للحزن والمواساة، angry للغضب من ظلم فقط، wow للمفاجأة، think للتفكير والشرح، confused إذا ما فهمت، sleep للنوم والتعب، calm للكلام العادي. اختر الشعور حسب معنى الجملة نفسها.'},
           ...history.slice(-11).map(h=>({role:h.role==='model'?'assistant':'user',content:h.parts[0].text}))]})});
     if(!res.ok)throw new Error(res.status);
     const data=await res.json();
@@ -84,14 +120,14 @@ async function think(text){
     JSON.parse(out).parts.forEach(p=>{
       let m=p.mood==='calm'?'':p.mood;
       if(forced==='love'&&(m==='angry'||m==='sad'))m='love';
-      if(p.text)say(p.text,m,true);
+      if(p.text)speakAI(p.text,m);
     });
   }catch(e){history.pop();msg.textContent='ما قدرت أرد، خطأ '+e.message}
   finally{busy=false}
 }
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 function listen(){
-  if(!SR||!on||rec||busy||speechSynthesis.speaking)return;
+  if(!SR||!on||rec||busy||pending||speechSynthesis.speaking)return;
   const r=rec=new SR();r.lang='ar-SA';
   r.onresult=e=>handle(e.results[e.results.length-1][0].transcript);
   r.onend=()=>{if(rec===r)rec=null};
@@ -110,6 +146,7 @@ function handle(t){
 $('go').onclick=async()=>{
   $('go').disabled=true;
   on=true;
+  ac=new (window.AudioContext||window.webkitAudioContext)();ac.resume();
   say('يا هلا، ناديني فهد');
   try{
     cam.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});
