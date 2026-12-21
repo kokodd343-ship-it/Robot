@@ -23,6 +23,12 @@ html,body{margin:0;height:100%;background:#14213d;color:#f1faee;font-family:syst
 .talking .eye{animation:talk .35s infinite alternate}
 @keyframes talk{to{scale:1.06 .86}}
 @media (prefers-reduced-motion:reduce){.talking .eye{animation:none}}
+.love .eye{width:30vw;height:28vw;border-radius:0;clip-path:polygon(50% 100%,8% 58%,0 35%,5% 15%,18% 3%,33% 3%,50% 20%,67% 3%,82% 3%,95% 15%,100% 35%,92% 58%)}
+.laugh .eye{height:12vw;background:#ffe066;border-radius:50% 50% 0 0/100% 100% 0 0;animation:laugh .18s infinite alternate}
+@keyframes laugh{to{translate:0 -3vw}}
+.shy .eye{width:18vw;height:18vw;border-radius:50%;background:#ffc2d1;translate:0 7vw}
+.confused .eye:first-child{width:18vw;height:18vw;border-radius:50%;rotate:-12deg}
+.confused .eye:last-child{height:36vw;rotate:12deg}
 .blink .eye{transform:scaleY(.08)}
 #bar{position:fixed;bottom:calc(12px + env(safe-area-inset-bottom));left:8px;right:8px;text-align:center}
 button{font:inherit;font-size:16px;margin:3px;padding:10px 16px;border:0;border-radius:12px;background:#f1faee;color:#14213d}
@@ -35,85 +41,76 @@ video{display:none}
 <div id="bar">
   <p id="msg">اضغطي وخلي الجوال قدامك</p>
   <button id="go">تشغيل</button>
-  <div id="tools" hidden>
-    <button id="talk">كلميني</button>
-    <button id="key">المفتاح</button>
-    <button data-m="happy">فرح</button>
-    <button data-m="sad">زعل</button>
-    <button data-m="sleep">نعاس</button>
-  </div>
+  <div id="tools" hidden><button id="key">المفتاح</button></div>
 </div>
 <video id="cam" playsinline muted></video>
 <script type="module">
 const $=id=>document.getElementById(id), face=$('face'), cam=$('cam'), msg=$('msg');
 let held=0;
-function mood(m,ms=3000){face.classList.remove('happy','sad','sleep','wow','love','think','angry');if(m)face.classList.add(m);held=performance.now()+ms}
+function mood(m,ms=3000){face.classList.remove('happy','sad','sleep','wow','love','think','angry','laugh','shy','confused');if(m)face.classList.add(m);held=performance.now()+ms}
 const moods={'فرح':'happy','زعل':'sad','تعجب':'wow','حب':'love','تفكير':'think','غضب':'angry'};
 function say(t,m,add){
   if(!add)speechSynthesis.cancel();
+  rec?.abort();
   const u=new SpeechSynthesisUtterance(t);u.lang='ar-SA';u.pitch=1.4;
   u.onstart=()=>{msg.textContent=t;if(m!==undefined)mood(m);face.classList.add('talking');held=performance.now()+60000};
-  u.onend=u.onerror=()=>{face.classList.remove('talking');held=performance.now()+1500};
+  u.onend=u.onerror=()=>{face.classList.remove('talking');held=performance.now()+5000;awakeUntil=performance.now()+30000};
   speechSynthesis.speak(u);
 }
 (function blink(){setTimeout(()=>{face.classList.add('blink');setTimeout(()=>face.classList.remove('blink'),140);blink()},2000+Math.random()*3000)})();
-face.onclick=()=>{mood('happy');say('هههه')};
-document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{
-  mood(b.dataset.m);
-  say({happy:'أنا مبسوط',sad:'أنا زعلان',sleep:'أبي أنام'}[b.dataset.m]);
-});
-
-// الردود: الكلمة اللي تنسمع، وش يقول، والتعبير
-const replies=[
-  [/الساعة/,()=>'الساعة '+new Date().toLocaleTimeString('ar-SA',{hour:'numeric',minute:'2-digit'}),'']
-];
+let on=false,busy=false,rec=null,awakeUntil=0,forced='';
+face.onclick=()=>{on=true;listen()};
 const history=[];
 const askKey=()=>{const k=prompt('الصقي مفتاح Groq');if(k)localStorage.setItem('gq',k.trim());return k&&k.trim()};
 $('key').onclick=askKey;
 async function think(text){
+  busy=true;
   const key=localStorage.getItem('gq');
-  if(!key){say('اضغطي المفتاح وحطي مفتاحك أول');return}
+  if(!key){say('اضغطي المفتاح وحطي مفتاحك أول');busy=false;return}
   history.push({role:'user',parts:[{text}]});
   msg.textContent='أفكر...';mood('think',20000);
   try{
     const res=await fetch('https://api.groq.com/openai/v1/chat/completions',{
       method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
       body:JSON.stringify({
-        model:'openai/gpt-oss-120b',reasoning_effort:'low',
-        messages:[{role:'system',content:'أنت رفيق مكتب لطيف. رد باللهجة السعودية، بجملة أو جملتين، بدون رموز أو إيموجي. ابدأ كل جملة بوسم يناسب معناها: [فرح] للأخبار الحلوة، [زعل] للمحزنة، [تعجب] للمفاجآت، [حب] للمديح واللطف، [تفكير] للأسئلة، [غضب] للظلم والإزعاج، ولا تكتب جملة بدون وسم.'},
+        model:'openai/gpt-oss-120b',reasoning_effort:'low',response_format:{type:'json_object'},
+        messages:[{role:'system',content:'اسمك فهد، رفيق مكتب لطيف، ترد باللهجة السعودية بدون إيموجي. كمل السالفة واسأل أحيانا. أرجع JSON فقط بهذا الشكل: {"parts":[{"text":"...","mood":"..."}]} من جزء إلى ثلاثة أجزاء، كل جزء جملة قصيرة لها شعور واحد. mood واحد من: happy للفرح، laugh للضحك والمزح، love لكلام الحب، shy للمدح والإحراج، sad للحزن والمواساة، angry للغضب من ظلم فقط، wow للمفاجأة، think للتفكير والشرح، confused إذا ما فهمت، sleep للنوم والتعب، calm للكلام العادي. اختر الشعور حسب معنى الجملة نفسها.'},
           ...history.slice(-11).map(h=>({role:h.role==='model'?'assistant':'user',content:h.parts[0].text}))]})});
     if(!res.ok)throw new Error(res.status);
     const data=await res.json();
     const out=data.choices[0].message.content;
     history.push({role:'model',parts:[{text:out}]});
     speechSynthesis.cancel();
-    const parts=out.split(/(?=\[)/).filter(p=>p.trim());
-    parts.forEach(p=>{
-      const tag=(p.match(/\[(.*?)\]/)||[])[1];
-      const words=p.replace(/\[.*?\]/g,'').trim();
-      if(words)say(words,moods[tag]||'happy',true);
+    JSON.parse(out).parts.forEach(p=>{
+      let m=p.mood==='calm'?'':p.mood;
+      if(forced==='love'&&(m==='angry'||m==='sad'))m='love';
+      if(p.text)say(p.text,m,true);
     });
   }catch(e){history.pop();msg.textContent='ما قدرت أرد، خطأ '+e.message}
+  finally{busy=false}
 }
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-if(!SR)$('talk').hidden=true;
-$('talk').onclick=()=>{
-  speechSynthesis.cancel();
-  const r=new SR();r.lang='ar-SA';
-  r.onresult=e=>{
-    const t=e.results[0][0].transcript;
-    const hit=replies.find(x=>x[0].test(t));
-    if(hit){mood(hit[2]);say(typeof hit[1]==='function'?hit[1]():hit[1])}
-    else think(t);
-  };
-  r.onerror=()=>msg.textContent='ما سمعتك. تأكدي من إذن المايك';
-  msg.textContent='أسمعك';
-  r.start();
-};
-
+function listen(){
+  if(!SR||!on||rec||busy||speechSynthesis.speaking)return;
+  const r=rec=new SR();r.lang='ar-SA';
+  r.onresult=e=>handle(e.results[e.results.length-1][0].transcript);
+  r.onend=()=>{if(rec===r)rec=null};
+  r.onerror=e=>{if(e.error==='not-allowed'){on=false;msg.textContent='اضغطي على وجهه واسمحي بالمايك'}};
+  try{r.start()}catch(e){rec=null}
+}
+setInterval(listen,700);
+function handle(t){
+  const called=t.includes('فهد');
+  if(!called&&performance.now()>awakeUntil)return;
+  const text=t.replace(/(يا )?فهد/g,'').trim();
+  if(!text){mood('happy');say('سم، آمريني');return}
+  forced=/[أا]حبك|حبيبي|كفو/.test(text)?'love':/[أا]كرهك/.test(text)?'sad':'';
+  think(text);
+}
 $('go').onclick=async()=>{
   $('go').disabled=true;
-  say('يا هلا');
+  on=true;
+  say('يا هلا، ناديني فهد');
   try{
     cam.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});
     await cam.play();
@@ -140,7 +137,7 @@ $('go').onclick=async()=>{
         }
         if(now>held){
           away=now-seen>6000;
-          face.classList.remove('happy','sad','wow','love','think','angry');
+          face.classList.remove('happy','sad','sleep','wow','love','think','angry','laugh','shy','confused');
           face.classList.toggle('sleep',away);
         }
       }
