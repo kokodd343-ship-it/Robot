@@ -8,25 +8,78 @@
 <style>
 html,body{margin:0;height:100%;background:#14213d;color:#f1faee;font-family:system-ui,sans-serif;overflow:hidden}
 #face{height:100%;display:flex;gap:10vw;align-items:center;justify-content:center;direction:ltr;transition:transform .15s}
-.eye{width:24vw;height:34vw;max-height:60vh;background:#a8f0d1;border-radius:45%;transition:transform .12s}
+.eye{width:24vw;height:34vw;max-height:60vh;background:#a8f0d1;border-radius:45%;transition:transform .12s,height .2s,background .3s}
+.happy .eye{height:18vw;border-radius:50% 50% 0 0/100% 100% 0 0}
+.sad .eye{background:#8ecae6;height:26vw}
+.sad .eye:first-child{clip-path:polygon(0 45%,100% 0,100% 100%,0 100%)}
+.sad .eye:last-child{clip-path:polygon(0 0,100% 45%,100% 100%,0 100%)}
+.sleep .eye{height:5vw;opacity:.5}
 .blink .eye{transform:scaleY(.08)}
-.sleep .eye{transform:scaleY(.15);opacity:.5}
-#bar{position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));left:16px;right:16px;text-align:center}
-button{font:inherit;font-size:18px;padding:12px 28px;border:0;border-radius:12px;background:#f1faee;color:#14213d}
+#bar{position:fixed;bottom:calc(12px + env(safe-area-inset-bottom));left:8px;right:8px;text-align:center}
+button{font:inherit;font-size:16px;margin:3px;padding:10px 16px;border:0;border-radius:12px;background:#f1faee;color:#14213d}
 video{display:none}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
 <body>
 <div id="face"><div class="eye"></div><div class="eye"></div></div>
-<div id="bar"><p id="msg">اضغطي وخلي الجوال قدامك</p><button id="go">تشغيل الكاميرا</button></div>
+<div id="bar">
+  <p id="msg">اضغطي وخلي الجوال قدامك</p>
+  <button id="go">تشغيل</button>
+  <div id="tools" hidden>
+    <button id="talk">كلميني</button>
+    <button data-m="happy">فرح</button>
+    <button data-m="sad">زعل</button>
+    <button data-m="sleep">نعاس</button>
+  </div>
+</div>
 <video id="cam" playsinline muted></video>
 <script type="module">
 const $=id=>document.getElementById(id), face=$('face'), cam=$('cam'), msg=$('msg');
+let held=0;
+function mood(m,ms=3000){face.classList.remove('happy','sad','sleep');if(m)face.classList.add(m);held=performance.now()+ms}
+function say(t){
+  msg.textContent=t;
+  speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(t);u.lang='ar-SA';u.pitch=1.4;
+  speechSynthesis.speak(u);
+}
 (function blink(){setTimeout(()=>{face.classList.add('blink');setTimeout(()=>face.classList.remove('blink'),140);blink()},2000+Math.random()*3000)})();
+face.onclick=()=>{mood('happy');say('هههه')};
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{
+  mood(b.dataset.m);
+  say({happy:'أنا مبسوط',sad:'أنا زعلان',sleep:'أبي أنام'}[b.dataset.m]);
+});
+
+// الردود: الكلمة اللي تنسمع، وش يقول، والتعبير
+const replies=[
+  [/السلام/,'وعليكم السلام','happy'],
+  [/هلا|مرحبا|اهلا|أهلا/,'يا هلا والله','happy'],
+  [/كيف|أخبارك|اخبارك/,'تمام دامك بخير','happy'],
+  [/اسمك/,'أنا رفيق المكتب','happy'],
+  [/الساعة/,()=>'الساعة '+new Date().toLocaleTimeString('ar-SA',{hour:'numeric',minute:'2-digit'}),''],
+  [/نام|تصبح/,'تصبحين على خير','sleep'],
+  [/باي|مع السلامة/,'لا تطولين علي','sad']
+];
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+if(!SR)$('talk').hidden=true;
+$('talk').onclick=()=>{
+  speechSynthesis.cancel();
+  const r=new SR();r.lang='ar-SA';
+  r.onresult=e=>{
+    const t=e.results[0][0].transcript;
+    const hit=replies.find(x=>x[0].test(t));
+    if(hit){mood(hit[2]);say(typeof hit[1]==='function'?hit[1]():hit[1])}
+    else say('ما فهمت، عيدي');
+  };
+  r.onerror=()=>msg.textContent='ما سمعتك. تأكدي من إذن المايك';
+  msg.textContent='أسمعك';
+  r.start();
+};
 
 $('go').onclick=async()=>{
-  const btn=$('go'); btn.disabled=true; msg.textContent='لحظة، جاري التجهيز';
+  $('go').disabled=true;
+  say('يا هلا');
   try{
     cam.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});
     await cam.play();
@@ -36,28 +89,33 @@ $('go').onclick=async()=>{
     const detector=await FaceDetector.createFromOptions(files,{
       baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite'},
       runningMode:'VIDEO'});
-    $('bar').hidden=true;
-    let seen=performance.now(), last=-1;
+    $('go').hidden=true;$('tools').hidden=false;
+    let seen=performance.now(), last=-1, away=false;
     (function loop(){
       if(cam.currentTime!==last){
         last=cam.currentTime;
-        const d=detector.detectForVideo(cam,performance.now()).detections[0];
+        const now=performance.now();
+        const d=detector.detectForVideo(cam,now).detections[0];
         if(d){
           const b=d.boundingBox;
-          // من -1 إلى 1، وبعدين نرسلها لمحركات ESP32
           const x=1-2*(b.originX+b.width/2)/cam.videoWidth;
           const y=2*(b.originY+b.height/2)/cam.videoHeight-1;
           face.style.transform=`translate(${x*12}vw,${y*12}vh)`;
-          seen=performance.now();
+          if(away){away=false;mood('happy');say('رجعتي!')}
+          seen=now;
         }
-        face.classList.toggle('sleep',performance.now()-seen>4000);
+        if(now>held){
+          away=now-seen>6000;
+          face.classList.remove('happy','sad');
+          face.classList.toggle('sleep',away);
+        }
       }
       requestAnimationFrame(loop);
     })();
     navigator.wakeLock?.request('screen').catch(()=>{});
   }catch(e){
-    msg.textContent='ما اشتغلت الكاميرا. افتحي الرابط في Safari أو Chrome واسمحي بالكاميرا';
-    btn.disabled=false;
+    msg.textContent='ما اشتغلت الكاميرا. اسمحي بها وحاولي مرة ثانية';
+    $('go').disabled=false;
   }
 };
 </script>
