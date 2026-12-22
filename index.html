@@ -7,8 +7,8 @@
 <title>رفيق المكتب</title>
 <style>
 html,body{margin:0;height:100%;background:var(--bg,#14213d);color:#f1faee;font-family:system-ui,sans-serif;overflow:hidden}
-#face{height:100%;display:flex;gap:10vw;align-items:center;justify-content:center;direction:ltr;will-change:transform}
-.eye{width:24vw;height:34vw;max-height:60vh;background:var(--eye,#a8f0d1);border-radius:45%;will-change:transform;transition:transform .16s ease-in-out,width .45s cubic-bezier(.4,0,.2,1),height .45s cubic-bezier(.4,0,.2,1),border-radius .45s,background .5s,translate .45s,rotate .45s,opacity .5s,clip-path .45s}
+#face{height:100%;display:flex;gap:10vw;align-items:center;justify-content:center;direction:ltr;will-change:transform;transition:transform 0.05s linear}
+.eye{width:24vw;height:34vw;max-height:60vh;background:var(--eye,#a8f0d1);border-radius:45%;will-change:transform;transition:transform .22s cubic-bezier(0.33,0,0.2,1),width .5s cubic-bezier(0.33,0,0.2,1),height .5s cubic-bezier(0.33,0,0.2,1),border-radius .5s cubic-bezier(0.33,0,0.2,1),background .55s ease,translate .5s cubic-bezier(0.33,0,0.2,1),rotate .5s cubic-bezier(0.33,0,0.2,1),opacity .5s,clip-path .5s cubic-bezier(0.33,0,0.2,1)}
 .happy .eye{height:18vw;border-radius:50% 50% 0 0/100% 100% 0 0}
 .sad .eye{background:#8ecae6;height:26vw}
 .sad .eye:first-child{clip-path:polygon(0 45%,100% 0,100% 100%,0 100%)}
@@ -46,287 +46,898 @@ video{display:none}
 <div id="bar">
   <p id="msg">اضغطي وخلي الجوال قدامك</p>
   <button id="go">تشغيل</button>
-  <div id="tools" hidden><button id="key">المفتاح</button><button id="camBtn">طفي الكاميرا</button><button id="mute">اكتم المايك</button></div>
+  <div id="tools" hidden>
+    <button id="key">المفتاح</button>
+    <button id="camBtn">طفي الكاميرا</button>
+    <button id="mute">اكتم المايك</button>
+  </div>
 </div>
 <div id="big"></div>
 <video id="cam" playsinline muted></video>
 <script type="module">
 const $=id=>document.getElementById(id), face=$('face'), cam=$('cam'), msg=$('msg');
-let held=0;
-function mood(m,ms=3000){face.classList.remove('happy','sad','sleep','wow','love','think','angry','laugh','shy','confused');if(m)face.classList.add(m);held=performance.now()+ms}
-const moods={'فرح':'happy','زعل':'sad','تعجب':'wow','حب':'love','تفكير':'think','غضب':'angry'};
-let muted=false, micOff=false;
+let held=0, lastMood='';
+function mood(m,ms=3000){
+  face.classList.remove('happy','sad','sleep','wow','love','think','angry','laugh','shy','confused');
+  if(m){face.classList.add(m); lastMood=m;}
+  held=performance.now()+ms;
+}
+let muted=false, micOff=false, focusMode=false;
+
+// ===== الصوت =====
 function say(t,m,add){
   if(muted){msg.textContent=t;if(m!==undefined)mood(m);return}
-  if(!add)speechSynthesis.cancel();
-  rec?.abort();
-  const u=new SpeechSynthesisUtterance(t);u.lang='ar-SA';u.pitch=1.4;
-  u.onstart=()=>{msg.textContent=t+voiceErr;if(m!==undefined)mood(m);face.classList.add('talking');held=performance.now()+60000};
-  u.onend=u.onerror=()=>{face.classList.remove('talking');held=performance.now()+5000;awakeUntil=performance.now()+30000};
-  speechSynthesis.speak(u);
-}
-let ac, chain=Promise.resolve(), pending=0, voiceErr='';
-// يصلح أطوال ملف WAV لو كانت غير صحيحة، لأن Safari ممكن يرفضه
-function fixWav(buf){
-  const v=new DataView(buf), tag=i=>String.fromCharCode(...new Uint8Array(buf,i,4));
-  if(tag(0)!=='RIFF')return buf;
-  v.setUint32(4,buf.byteLength-8,true);
-  for(let i=12;i+8<=buf.byteLength;){
-    if(tag(i)==='data'){v.setUint32(i+4,buf.byteLength-i-8,true);break}
-    i+=8+v.getUint32(i+4,true)+(v.getUint32(i+4,true)&1);
+  try{
+    if(!add) speechSynthesis.cancel();
+    rec?.abort();
+    const u=new SpeechSynthesisUtterance(t);
+    u.lang='ar-SA';
+    u.pitch=1.35;
+    u.rate=1.05;
+    u.onstart=()=>{msg.textContent=t; if(m!==undefined)mood(m); face.classList.add('talking'); held=performance.now()+60000};
+    u.onend=u.onerror=()=>{
+      face.classList.remove('talking');
+      held=performance.now()+4000;
+      awakeUntil=performance.now()+28000;
+      if(ac && ac.state!=='running') ac.resume().catch(()=>{});
+    };
+    speechSynthesis.speak(u);
+  }catch(e){
+    msg.textContent=t;
+    if(m!==undefined) mood(m);
   }
-  return buf;
 }
-// صوت فهد السعودي من Groq، وإذا تعذر يرجع لصوت الجوال
+
+let ac, chain=Promise.resolve(), pending=0, voiceErr='';
+
+function fixWav(buf){
+  try{
+    const v=new DataView(buf), tag=i=>String.fromCharCode(...new Uint8Array(buf,i,4));
+    if(tag(0)!=='RIFF') return buf;
+    v.setUint32(4,buf.byteLength-8,true);
+    for(let i=12;i+8<=buf.byteLength;){
+      if(tag(i)==='data'){v.setUint32(i+4,buf.byteLength-i-8,true);break}
+      i+=8+v.getUint32(i+4,true)+(v.getUint32(i+4,true)&1);
+    }
+    return buf;
+  }catch(e){return buf}
+}
+
 function speakAI(text,m){
   pending++;
   chain=chain.then(async()=>{
     try{
-      if(muted){say(text,m);await new Promise(r=>setTimeout(r,2500));awakeUntil=performance.now()+30000;return}
-      const res=await fetch('https://api.groq.com/openai/v1/audio/speech',{
-        method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+localStorage.getItem('gq')},
-        body:JSON.stringify({model:'canopylabs/orpheus-arabic-saudi',voice:'fahad',input:text.slice(0,200),response_format:'wav'})});
-      if(!res.ok)throw new Error(res.status+' '+(await res.text()).slice(0,120));
-      const src=ac.createBufferSource();
-      src.buffer=await ac.decodeAudioData(fixWav(await res.arrayBuffer()));
-      voiceErr='';
-      src.connect(ac.destination);
-      rec?.abort();await ac.resume();
-      msg.textContent=text;mood(m);face.classList.add('talking');held=performance.now()+60000;
-      await new Promise(done=>{src.onended=done;src.start()});
-      face.classList.remove('talking');held=performance.now()+5000;awakeUntil=performance.now()+30000;
-    }catch(e){
-      voiceErr=' (صوت فهد ما اشتغل: '+(e.message||e.name)+')';
-      say(text,m,true);
-      console.warn('صوت Groq',e.message);
-    }finally{pending--}
-  });
-}
-(function blink(){setTimeout(()=>{face.classList.add('blink');setTimeout(()=>face.classList.remove('blink'),140);blink()},2000+Math.random()*3000)})();
-let on=false,busy=false,rec=null,awakeUntil=0,forced='';
-face.onclick=()=>{on=true;listen();if(typeof rain==='function')rain(['💗','💜'])};
-const load=(k)=>{try{return JSON.parse(localStorage.getItem(k))||[]}catch(e){return []}};
-const history=load('hist'), facts=load('facts');
-const keep=()=>{localStorage.setItem('hist',JSON.stringify(history.slice(-20)));localStorage.setItem('facts',JSON.stringify(facts.slice(-30)))};
-const extra=()=>' إذا ذكر المستخدم معلومة تستحق التذكر مثل اسمه أو شي يحبه، أضف في JSON حقل remember بجملة قصيرة. ولا تحفظ معلومات صحية أو مالية أو أسرار. إذا طلب اختبار في مادة لون وخامة، اسأله سؤالا واحدا كل مرة، وصحح جوابه، ثم اسأل التالي. تعرفه من قبل: '+(facts.join('، ')||'لا شي بعد');
+      if(muted){say(text,m); await new Promise(r=>setTimeout(r,2200)); awakeUntil=performance.now()+28000; return}
+      const key=localStorage.getItem('gq');
+      if(!key) throw new Error('ما في مفتاح');
+      if(!ac) throw new Error('الصوت غير جاهز');
 
-// الألوان والمؤقت وأمر النسيان تشتغل بدون ذكاء
+      // نتأكد إن الـ AudioContext شغال
+      if(ac.state!=='running'){
+        try{ await ac.resume(); }catch(e){}
+      }
+
+      const controller=new AbortController();
+      const timeout=setTimeout(()=>controller.abort(), 12000);
+
+      const res=await fetch('https://api.groq.com/openai/v1/audio/speech',{
+        method:'POST',
+        headers:{'Content-Type':'application/json', Authorization:'Bearer '+key},
+        body:JSON.stringify({
+          model:'canopylabs/orpheus-arabic-saudi',
+          voice:'fahad',
+          input:text.slice(0,180),
+          response_format:'wav'
+        }),
+        signal:controller.signal
+      });
+      clearTimeout(timeout);
+
+      if(!res.ok){
+        const errText=await res.text().catch(()=> '');
+        throw new Error(res.status+(errText?': '+errText.slice(0,80):''));
+      }
+
+      const buf=fixWav(await res.arrayBuffer());
+      const audioBuf=await ac.decodeAudioData(buf);
+      const src=ac.createBufferSource();
+      src.buffer=audioBuf;
+      src.connect(ac.destination);
+      rec?.abort();
+      voiceErr='';
+      msg.textContent=text;
+      mood(m);
+      face.classList.add('talking');
+      held=performance.now()+60000;
+
+      await new Promise(done=>{
+        src.onended=done;
+        src.start();
+      });
+
+      face.classList.remove('talking');
+      held=performance.now()+4000;
+      awakeUntil=performance.now()+28000;
+    }catch(e){
+      console.warn('صوت Groq:', e.message||e);
+      // ما نظهر رسالة الخطأ للمستخدم إلا إذا تكررت
+      say(text,m,true);
+    }finally{
+      pending--;
+    }
+  }).catch(()=>{ pending=Math.max(0,pending-1); });
+}
+
+function speak(text,m){
+  if(!text) return;
+  if(!muted && localStorage.getItem('gq')) speakAI(text,m);
+  else say(text,m);
+}
+
+// رمش تلقائي
+(function blink(){
+  setTimeout(()=>{
+    face.classList.add('blink');
+    setTimeout(()=>face.classList.remove('blink'),130);
+    blink();
+  },2200+Math.random()*3200);
+})();
+
+let on=false, busy=false, rec=null, awakeUntil=0, forced='';
+
+face.onclick=()=>{
+  on=true;
+  listen();
+  rain(['💗','💜','✨']);
+  const reactions=['happy','love','shy','laugh','wow'];
+  mood(pick(reactions),1800);
+  face.animate({scale:['1','1.12','1']},{duration:380,easing:'ease-out'});
+};
+
+// ===== الذاكرة =====
+const load=(k)=>{try{return JSON.parse(localStorage.getItem(k))||[]}catch(e){return []}};
+const history=load('hist');
+let facts=load('facts');
+let notes=load('notes');
+
+const keep=()=>{
+  try{
+    localStorage.setItem('hist',JSON.stringify(history.slice(-18)));
+    localStorage.setItem('facts',JSON.stringify(facts.slice(-25)));
+    localStorage.setItem('notes',JSON.stringify(notes.slice(-12)));
+  }catch(e){}
+};
+
+// استخراج الاسم من كلام المستخدم بشكل قوي (حتى لو الموديل ما أرجع remember)
+function extractAndRemember(text){
+  const patterns=[
+    /(?:اسمي|أنا اسمي|ناديني|قولي لي)\s+([أ-ي]{2,12})/i,
+    /(?:my name is|i am|call me)\s+([a-z]{2,15})/i
+  ];
+  for(const p of patterns){
+    const m=text.match(p);
+    if(m && m[1]){
+      const name=m[1].trim();
+      const entry='اسم المستخدم: '+name;
+      // نشيل أي اسم قديم
+      facts=facts.filter(f=>!f.startsWith('اسم المستخدم:'));
+      if(!facts.includes(entry)){
+        facts.unshift(entry);
+        keep();
+        return name;
+      }
+    }
+  }
+  return null;
+}
+
+function rememberFact(fact){
+  if(!fact || fact.length<3 || fact.length>60) return false;
+  // ما نحفظ معلومات حساسة
+  if(/كلمة سر|باسورد|بطاقة|حساب|راتب|مرض|دواء/i.test(fact)) return false;
+  if(facts.includes(fact)) return false;
+  facts.unshift(fact);
+  facts=facts.slice(0,25);
+  keep();
+  return true;
+}
+
+const extra=()=>{
+  const known=facts.length ? facts.join('، ') : 'لا يوجد معلومات محفوظة بعد';
+  return ` معلومات محفوظة عن المستخدم: ${known}.
+إذا قال المستخدم اسمه (مثل: اسمي سارة، ناديني نورة) يجب أن ترجع حقل remember بالقيمة "اسم المستخدم: سارة".
+إذا ذكر شيء يحبه أو عادة مهمة، أضف remember بجملة قصيرة جداً.
+لا تحفظ أبداً معلومات صحية أو مالية أو أسرار أو كلمات مرور.
+إذا طلب اختبار، اسأله سؤالاً واحداً فقط كل مرة.`;
+};
+
 const colors={'وردي':'#ffafcc','بنفسجي':'#cdb4db','أزرق':'#8ecae6','ازرق':'#8ecae6','أصفر':'#ffd166','اصفر':'#ffd166','أبيض':'#f8f9fa','ابيض':'#f8f9fa','أخضر':'#a8f0d1','اخضر':'#a8f0d1','أسود':'#000000','اسود':'#000000','كحلي':'#14213d'};
 function paint(name,v){document.documentElement.style.setProperty(name,v);localStorage.setItem(name,v)}
 ['--eye','--bg'].forEach(n=>{const v=localStorage.getItem(n);if(v)document.documentElement.style.setProperty(n,v)});
-let timer;
-let bigT;
+
+let timer, breakTimer, bigT;
 function big(html,ms=4000){clearTimeout(bigT);$('big').innerHTML=html;bigT=setTimeout(()=>$('big').innerHTML='',ms)}
 function rain(list){
-  for(let i=0;i<40;i++){
-    const d=document.createElement('div');d.className='drop';d.textContent=list[i%list.length];
-    d.style.left=Math.random()*95+'vw';document.body.append(d);
-    d.animate({translate:['0','0 120vh'],rotate:['0deg','360deg']},{duration:1800+Math.random()*1800,delay:Math.random()*900,fill:'forwards'}).onfinish=()=>d.remove();
+  for(let i=0;i<36;i++){
+    const d=document.createElement('div');
+    d.className='drop';
+    d.textContent=list[i%list.length];
+    d.style.left=Math.random()*95+'vw';
+    document.body.append(d);
+    d.animate({translate:['0','0 120vh'],rotate:['0deg','360deg']},{duration:1700+Math.random()*1600,delay:Math.random()*800,fill:'forwards'}).onfinish=()=>d.remove();
   }
 }
 function tune(notes){
-  notes.forEach((f,i)=>{
-    const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime+i*.22;
-    o.type='triangle';o.frequency.value=f;g.gain.setValueAtTime(.2,t);g.gain.exponentialRampToValueAtTime(.001,t+.2);
-    o.connect(g).connect(ac.destination);o.start(t);o.stop(t+.21);
-  });
+  if(!ac) return;
+  try{
+    notes.forEach((f,i)=>{
+      const o=ac.createOscillator(), g=ac.createGain(), t=ac.currentTime+i*.2;
+      o.type='triangle'; o.frequency.value=f;
+      g.gain.setValueAtTime(.18,t);
+      g.gain.exponentialRampToValueAtTime(.001,t+.18);
+      o.connect(g).connect(ac.destination);
+      o.start(t); o.stop(t+.19);
+    });
+  }catch(e){}
 }
 const pick=a=>a[Math.floor(Math.random()*a.length)];
+
+function timeGreeting(){
+  const h=new Date().getHours();
+  if(h>=5 && h<12) return pick(['صباح الخير','صباح النور','يا هلا في الصباح']);
+  if(h>=12 && h<17) return pick(['السلام عليكم','مرحبا','يا هلا']);
+  if(h>=17 && h<22) return pick(['مساء الخير','مساء النور','يا هلا في المساء']);
+  return pick(['ليش سهرانة؟','نومك وين؟','الليل طويل']);
+}
+
+// ===== لعبة خمن الرقم =====
+let guessTarget=0, guessTries=0;
+function startGuess(){
+  guessTarget=1+Math.floor(Math.random()*20);
+  guessTries=0;
+  speak('خمني رقم من واحد لعشرين','think');
+}
+function handleGuess(num){
+  guessTries++;
+  if(num===guessTarget){
+    speak(pick(['صح عليك!','ذكيية','كفو عليك']),'happy');
+    rain(['🎉','⭐','✨']);
+    guessTarget=0;
+    return true;
+  }
+  if(guessTries>=5){
+    speak('خلصت المحاولات، كان '+guessTarget,'sad');
+    guessTarget=0;
+    return true;
+  }
+  speak(num<guessTarget ? 'أكبر' : 'أصغر','think');
+  return true;
+}
+
+const riddles=[
+  {q:'شيء إذا بلّلته يصبح أقوى، وش هو؟',a:['شاي','الشاي','كيس شاي']},
+  {q:'ما هو الشيء الذي له أوراق لكنه مو شجرة؟',a:['كتاب','الكتاب']},
+  {q:'شيء يمشي بدون رجلين، وش هو؟',a:['ساعة','الساعة','وقت']},
+  {q:'لي رقبة بدون رأس، وش أنا؟',a:['قميص','القميص','تيشيرت']},
+  {q:'أكلّم كل الناس لكن ما عندي فم، وش أنا؟',a:['كتاب','الكتاب']}
+];
+let currentRiddle=null;
+
 function fun(text){
   if(/ارقص|غن[يِ]|ديسكو/.test(text)){
-    mood('laugh',7000);document.body.classList.add('disco');rain(['🎵','🎶','✨']);
-    tune([523,659,784,659,880,784,659,523,587,698,880,698,988,880,784,1047,523,659,784,1047,988,784,659,523]);
-    face.animate({rotate:['-15deg','15deg'],translate:['-10vw','10vw']},{duration:440,iterations:12,direction:'alternate'});
-    setTimeout(()=>document.body.classList.remove('disco'),5500);return true}
-  if(/حجر|مقص/.test(text)){const c=pick(['✊','✋','✌️']);big('3');setTimeout(()=>big('2'),700);setTimeout(()=>big('1'),1400);setTimeout(()=>{big(c);say('هذا اختياري','laugh')},2100);return true}
-  if(/نرد/.test(text)){const n=1+Math.floor(Math.random()*6);big('🎲 '+n);say('طلع '+n,'wow');return true}
-  if(/عملة|ملك (أ|ا)و كتابة/.test(text)){const c=pick(['ملك','كتابة']);big('🪙');say(c,'wow');return true}
-  if(/الساعة|الوقت كم/.test(text)){const t=new Date().toLocaleTimeString('ar-SA',{hour:'numeric',minute:'2-digit'});big('<span style="font-size:18vw">'+t+'</span>');say('الساعة '+t);return true}
-  if(/احتفل|نجحت|مبروك/.test(text)){rain(['🎉','🎊','⭐']);tune([523,659,784,1047]);mood('happy',5000);say('ألف مبروك! فرحتني');return true}
+    mood('laugh',6500);
+    document.body.classList.add('disco');
+    rain(['🎵','🎶','✨']);
+    tune([523,659,784,659,880,784,659,523,587,698,880,698,988,880,784,1047]);
+    face.animate({rotate:['-12deg','12deg'],translate:['-8vw','8vw']},{duration:420,iterations:11,direction:'alternate'});
+    setTimeout(()=>document.body.classList.remove('disco'),5200);
+    return true;
+  }
+
+  if(/حجر|مقص/.test(text)){
+    const c=pick(['✊','✋','✌️']);
+    big('3'); setTimeout(()=>big('2'),650); setTimeout(()=>big('1'),1300);
+    setTimeout(()=>{big(c); speak('هذا اختياري','laugh')},1950);
+    return true;
+  }
+
+  if(/نرد/.test(text)){
+    const n=1+Math.floor(Math.random()*6);
+    big('🎲 '+n);
+    speak('طلع '+n,'wow');
+    return true;
+  }
+
+  if(/عملة|ملك (أ|ا)و كتابة/.test(text)){
+    const c=pick(['ملك','كتابة']);
+    big('🪙');
+    speak(c,'wow');
+    return true;
+  }
+
+  if(/الساعة|الوقت كم/.test(text)){
+    const t=new Date().toLocaleTimeString('ar-SA',{hour:'numeric',minute:'2-digit'});
+    big('<span style="font-size:18vw">'+t+'</span>');
+    speak('الساعة '+t);
+    return true;
+  }
+
+  if(/احتفل|نجحت|مبروك/.test(text)){
+    rain(['🎉','🎊','⭐']);
+    tune([523,659,784,1047]);
+    mood('happy',4500);
+    speak('ألف مبروك! فرحتني');
+    return true;
+  }
+
   if(/صو[ّ]?رني/.test(text)){
-    if(!cam.srcObject){say('شغلي الكاميرا أول');return true}
-    big('3');setTimeout(()=>big('2'),800);setTimeout(()=>big('1'),1600);
-    setTimeout(()=>{if(cam.srcObject){big('<img alt="صورتك" src="'+snapshot()+'">',15000);say('طلعتي حلوة، اضغطي على الصورة مطولا واحفظيها','love')}},2400);
-    return true}
+    if(!cam.srcObject){speak('شغلي الكاميرا أول'); return true}
+    big('3'); setTimeout(()=>big('2'),750); setTimeout(()=>big('1'),1500);
+    setTimeout(()=>{
+      try{
+        if(cam.srcObject){
+          big('<img alt="صورتك" src="'+snapshot()+'">',14000);
+          speak('طلعتي حلوة، اضغطي على الصورة مطولا واحفظيها','love');
+        }
+      }catch(e){speak('ما قدرت أصور')}
+    },2300);
+    return true;
+  }
+
+  if(/فاجئني|سوي شي/.test(text)){
+    const actions=[
+      ()=>{mood('love',2800); rain(['💗','💖']); speak('هذا لك','love')},
+      ()=>{mood('laugh',2800); face.animate({rotate:['0','12deg','-12deg','0']},{duration:550,iterations:3}); speak('ههه','laugh')},
+      ()=>{mood('wow',2200); big('✨'); speak('مفاجأة!','wow')},
+      ()=>{mood('shy',2800); speak('خجلتني','shy')},
+      ()=>{document.body.classList.add('disco'); setTimeout(()=>document.body.classList.remove('disco'),1800); speak('ديسكو خفيف','laugh')}
+    ];
+    pick(actions)();
+    return true;
+  }
+
+  if(/خمن|لعبة الرقم/.test(text) && !guessTarget){
+    startGuess(); return true;
+  }
+  if(guessTarget){
+    const num=parseInt(text.replace(/[^\d]/g,''));
+    if(!isNaN(num) && num>=1 && num<=20) return handleGuess(num);
+  }
+
+  if(/لغز|أحجية|حزورة/.test(text)){
+    currentRiddle=pick(riddles);
+    speak(currentRiddle.q,'think');
+    return true;
+  }
+  if(currentRiddle){
+    const ans=text.trim().toLowerCase();
+    if(currentRiddle.a.some(a=>ans.includes(a))){
+      speak('صح! ذكية','happy');
+      rain(['⭐']);
+      currentRiddle=null;
+    }else{
+      speak('لا، حاولي مرة ثانية أو قولي لغز جديد','confused');
+    }
+    return true;
+  }
+
   return false;
 }
-// هزي الجوال يدوخ
+
+// هز الجوال
 let shaken=0;
 addEventListener('devicemotion',e=>{
-  const a=e.acceleration;
-  if(a&&Math.hypot(a.x,a.y,a.z)>18&&performance.now()-shaken>4000){
-    shaken=performance.now();mood('confused',3000);face.animate({rotate:['0deg','720deg']},1500);big('💫',2000);say('دوختيني!');
-  }
+  try{
+    const a=e.acceleration;
+    if(a && Math.hypot(a.x||0,a.y||0,a.z||0)>18 && performance.now()-shaken>4500){
+      shaken=performance.now();
+      mood('confused',2800);
+      face.animate({rotate:['0deg','720deg']},1400);
+      big('💫',1800);
+      speak(pick(['دوختيني!','خلاص بطل','ياخي!']),'confused');
+    }
+  }catch(e){}
 });
+
 function local(text){
-  if(fun(text))return true;
+  if(fun(text)) return true;
+
+  // استخراج الاسم فوراً (حتى قبل ما يرد الذكاء)
+  const savedName=extractAndRemember(text);
+  if(savedName){
+    // نكمل عادي عشان الذكاء يرد أيضاً
+  }
+
+  if(/وضع تركيز|ركز|مذاكرة صامتة|وقف حركات/.test(text)){
+    focusMode=true;
+    speak('تم، بكون هادي عشان تركزين','think');
+    return true;
+  }
+  if(/وقف تركيز|رجع عادي|كمل حركة/.test(text)){
+    focusMode=false;
+    speak('رجعت للحركات','happy');
+    return true;
+  }
+
+  if(/سجل ملاحظة|اكتب ملاحظة|حفظ ملاحظة/.test(text)){
+    const note=text.replace(/سجل ملاحظة|اكتب ملاحظة|حفظ ملاحظة/gi,'').trim();
+    if(note.length>1){
+      notes.push(note);
+      keep();
+      speak('سجلتها','happy');
+    }else speak('قولي الملاحظة بعد الأمر','think');
+    return true;
+  }
+  if(/وش ملاحظاتي|اقرأ الملاحظات|الملاحظات/.test(text)){
+    if(!notes.length) speak('ما عندي ملاحظات بعد','think');
+    else speak('ملاحظاتك: '+notes.join('، '),'think');
+    return true;
+  }
+  if(/امسح الملاحظات|حذف الملاحظات/.test(text)){
+    notes=[]; keep();
+    speak('مسحت الملاحظات','happy');
+    return true;
+  }
+
   const c=Object.keys(colors).find(k=>text.includes(k));
-  if(c&&/(غير|خل).*(لون|خلفي|عيون)/.test(text)){paint(/خلفي/.test(text)?'--bg':'--eye',colors[c]);mood('happy');say('أبشري');return true}
-  if(/(وقف|الغ).*(مؤقت|المذاكر)/.test(text)){clearTimeout(timer);say('وقفت المؤقت');return true}
+  if(c && /(غير|خل).*(لون|خلفي|عيون)/.test(text)){
+    paint(/خلفي/.test(text)?'--bg':'--eye', colors[c]);
+    mood('happy');
+    speak('أبشري');
+    return true;
+  }
+
+  if(/(وقف|الغ).*(مؤقت|المذاكر)/.test(text)){
+    clearTimeout(timer); clearTimeout(breakTimer);
+    speak('وقفت المؤقت');
+    return true;
+  }
   if(/(ابد|شغل).*(مذاكر|مؤقت)/.test(text)){
-    clearTimeout(timer);mood('happy');say('يلا، خمس وعشرين دقيقة تركيز');
-    timer=setTimeout(()=>{say('خلص الوقت، ارتاحي خمس دقايق','happy');
-      timer=setTimeout(()=>say('خلصت الراحة، نرجع نذاكر','wow'),300000)},1500000);
-    return true}
-  if(/انسى كل شي|امسح ذاكرتك/.test(text)){history.length=0;facts.length=0;keep();say('مسحت كل شي');return true}
+    clearTimeout(timer); clearTimeout(breakTimer);
+    mood('happy');
+    speak('يلا، خمس وعشرين دقيقة تركيز');
+    timer=setTimeout(()=>{
+      speak('خلص الوقت، ارتاحي خمس دقايق','happy');
+      timer=setTimeout(()=>speak('خلصت الراحة، نرجع نذاكر','wow'),300000);
+    },1500000);
+    return true;
+  }
+
+  if(/انسى كل شي|امسح ذاكرتك/.test(text)){
+    history.length=0; facts=[]; notes=[]; keep();
+    speak('مسحت كل شي');
+    return true;
+  }
+
+  if(/أعد الصوت|صلح الصوت|صوت فهد/.test(text)){
+    if(ac) ac.resume().catch(()=>{});
+    voiceErr='';
+    speak('جربت أصلحه','happy');
+    return true;
+  }
+
+  if(/أحبك|حبيبي|كفو عليك|أنت حلو|حلوة/.test(text)){
+    forced='love';
+    mood('love',3800);
+    rain(['💗','💖','💕']);
+    speak(pick(['وأنا أكثر','خجلتني','قلبي','تسلمين']),'love');
+    return true;
+  }
+
+  // عرض المعلومات المحفوظة
+  if(/وش تعرف عني|وش تحفظ|معلوماتي/.test(text)){
+    if(!facts.length) speak('ما عندي معلومات محفوظة عنك بعد','think');
+    else speak('أعرف عنك: '+facts.join('، '),'think');
+    return true;
+  }
+
   return false;
 }
-const askKey=()=>{const k=prompt('الصقي مفتاح Groq');if(k)localStorage.setItem('gq',k.trim());return k&&k.trim()};
+
+const askKey=()=>{
+  const k=prompt('الصقي مفتاح Groq هنا');
+  if(k && k.trim()){
+    localStorage.setItem('gq',k.trim());
+    speak('تم حفظ المفتاح','happy');
+  }
+};
 $('key').onclick=askKey;
+
 function snapshot(){
-  if(!cam.srcObject)throw new Error('الكاميرا مطفية');
-  const c=document.createElement('canvas'), k=640/cam.videoWidth;
-  c.width=640;c.height=cam.videoHeight*k;
+  if(!cam.srcObject || !cam.videoWidth) throw new Error('الكاميرا مطفية');
+  const c=document.createElement('canvas');
+  const scale=Math.min(1, 720/cam.videoWidth);
+  c.width=Math.round(cam.videoWidth*scale);
+  c.height=Math.round(cam.videoHeight*scale);
   c.getContext('2d').drawImage(cam,0,0,c.width,c.height);
-  return c.toDataURL('image/jpeg',.7);
+  return c.toDataURL('image/jpeg',0.72);
 }
+
 async function think(text){
   const look=/شوف|طالع|[وا]ي?ش (هذا|ذا|هذي|معي|بيدي)/.test(text);
   busy=true;
   const key=localStorage.getItem('gq');
-  if(!key){say('اضغطي المفتاح وحطي مفتاحك أول');busy=false;return}
-  history.push({role:'user',parts:[{text}]});
-  msg.textContent='أفكر...';mood('think',20000);
+
+  if(!key){
+    say('اضغطي زر المفتاح وحطي مفتاح Groq أول');
+    busy=false;
+    return;
+  }
+
+  // استخراج الاسم قبل الإرسال
+  extractAndRemember(text);
+
+  history.push({role:'user', parts:[{text}]});
+  msg.textContent=look ? 'أشوف...' : 'أفكر...';
+  mood('think',22000);
+
   try{
-    const tune=(body)=>{
-      if(look){
-        body.model='qwen/qwen3.8-27b';body.reasoning_effort='none';
-        body.messages[body.messages.length-1].content=[{type:'text',text},{type:'image_url',image_url:{url:snapshot()}}];
-      }
-      return JSON.stringify(body);
-    };
-    const res=await fetch('https://api.groq.com/openai/v1/chat/completions',{
-      method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
-      body:tune({
-        model:'openai/gpt-oss-120b',reasoning_effort:'low',response_format:{type:'json_object'},
-        messages:[{role:'system',content:'اسمك فهد، رفيق مكتب لطيف، ترد باللهجة السعودية بدون إيموجي. كمل السالفة واسأل أحيانا. أرجع JSON فقط بهذا الشكل: {"parts":[{"text":"...","mood":"..."}]} جزء أو جزأين، كل جزء جملة قصيرة أقل من 150 حرف لها شعور واحد. mood واحد من: happy للفرح، laugh للضحك والمزح، love لكلام الحب، shy للمدح والإحراج، sad للحزن والمواساة، angry للغضب من ظلم فقط، wow للمفاجأة، think للتفكير والشرح، confused إذا ما فهمت، sleep للنوم والتعب، calm للكلام العادي. اختر الشعور حسب معنى الجملة نفسها.'+extra()},
-          ...history.slice(-11).map(h=>({role:h.role==='model'?'assistant':'user',content:h.parts[0].text}))]})});
-    if(!res.ok)throw new Error(res.status);
-    const data=await res.json();
-    const out=data.choices[0].message.content;
-    history.push({role:'model',parts:[{text:out}]});
-    speechSynthesis.cancel();
-    const reply=JSON.parse(out);
-    if(reply.remember&&!facts.includes(reply.remember))facts.push(reply.remember);
-    keep();
-    reply.parts.forEach(p=>{
-      let m=p.mood==='calm'?'':p.mood;
-      if(forced==='love'&&(m==='angry'||m==='sad'))m='love';
-      if(p.text)speakAI(p.text,m);
+    let messages=[{
+      role:'system',
+      content:`اسمك فهد، رفيق مكتب لطيف. ترد باللهجة السعودية فقط وبدون إيموجي.
+أرجع JSON فقط بهذا الشكل بالضبط:
+{"parts":[{"text":"جملة قصيرة","mood":"happy"}], "remember":"اختياري"}
+- parts: جزء أو جزأين كحد أقصى، كل جملة أقل من 140 حرف.
+- mood واحد من: happy, laugh, love, shy, sad, angry, wow, think, confused, sleep, calm
+- إذا قال اسمه أو معلومة مهمة أضف حقل remember.
+${extra()}`
+    }];
+
+    // آخر الرسائل
+    history.slice(-10).forEach(h=>{
+      messages.push({
+        role: h.role==='model' ? 'assistant' : 'user',
+        content: h.parts[0].text
+      });
     });
-  }catch(e){history.pop();msg.textContent='ما قدرت أرد، خطأ '+e.message}
-  finally{busy=false}
+
+    const body={
+      model: look ? 'qwen/qwen3.8-27b' : 'openai/gpt-oss-120b',
+      reasoning_effort: look ? 'none' : 'low',
+      response_format:{type:'json_object'},
+      temperature:0.7,
+      messages
+    };
+
+    if(look){
+      try{
+        const img=snapshot();
+        body.messages[body.messages.length-1].content=[
+          {type:'text', text},
+          {type:'image_url', image_url:{url:img}}
+        ];
+      }catch(e){
+        speak('ما قدرت أشوف، تأكدي إن الكاميرا شغالة');
+        busy=false;
+        history.pop();
+        return;
+      }
+    }
+
+    const controller=new AbortController();
+    const to=setTimeout(()=>controller.abort(), 18000);
+
+    const res=await fetch('https://api.groq.com/openai/v1/chat/completions',{
+      method:'POST',
+      headers:{'Content-Type':'application/json', Authorization:'Bearer '+key},
+      body:JSON.stringify(body),
+      signal:controller.signal
+    });
+    clearTimeout(to);
+
+    if(!res.ok){
+      const t=await res.text().catch(()=> '');
+      throw new Error(res.status+(t.includes('rate')?' (انتظر شوي)':''));
+    }
+
+    const data=await res.json();
+    let out=data.choices?.[0]?.message?.content || '';
+    // تنظيف لو الموديل حط ```json
+    out=out.replace(/```json|```/g,'').trim();
+
+    let reply;
+    try{
+      reply=JSON.parse(out);
+    }catch(e){
+      // محاولة إنقاذ بسيطة
+      reply={parts:[{text:out.slice(0,120) || 'ما فهمت كويس، عيدي', mood:'confused'}]};
+    }
+
+    history.push({role:'model', parts:[{text:out}]});
+    if(history.length>20) history.splice(0, history.length-18);
+
+    // حفظ الذاكرة
+    if(reply.remember){
+      if(rememberFact(reply.remember)){
+        // تأكيد بسيط أحياناً
+      }
+    }
+
+    keep();
+    speechSynthesis.cancel();
+
+    const parts=Array.isArray(reply.parts) ? reply.parts : [{text:String(reply.parts||reply), mood:'calm'}];
+    parts.forEach((p,i)=>{
+      let m=p.mood==='calm' ? '' : (p.mood||'');
+      if(forced==='love' && (m==='angry'||m==='sad')) m='love';
+      if(p.text){
+        // تأخير بسيط بين الجمل
+        setTimeout(()=>speakAI(p.text, m), i*400);
+      }
+    });
+
+  }catch(e){
+    history.pop();
+    console.warn(e);
+    const msgErr=e.name==='AbortError' ? 'الرد تأخر، حاولي مرة ثانية' :
+                  String(e.message).includes('429') ? 'انتظر شوي وحاولي' :
+                  'ما قدرت أرد الحين';
+    msg.textContent=msgErr;
+    mood('confused',3000);
+    speak(msgErr,'confused');
+  }finally{
+    busy=false;
+  }
 }
+
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 function listen(){
-  if(!SR||micOff||!on||rec||busy||pending||speechSynthesis.speaking)return;
-  const r=rec=new SR();r.lang='ar-SA';
-  r.onresult=e=>handle(e.results[e.results.length-1][0].transcript);
-  r.onend=()=>{if(rec===r)rec=null};
-  r.onerror=e=>{if(e.error==='not-allowed'){on=false;msg.textContent='اضغطي على وجهه واسمحي بالمايك'}};
-  try{r.start()}catch(e){rec=null}
+  if(!SR || micOff || !on || rec || busy || pending>1 || speechSynthesis.speaking) return;
+  try{
+    const r=rec=new SR();
+    r.lang='ar-SA';
+    r.continuous=false;
+    r.interimResults=false;
+    r.onresult=e=>{
+      const t=e.results[e.results.length-1][0].transcript;
+      if(t) handle(t);
+    };
+    r.onend=()=>{ if(rec===r) rec=null; };
+    r.onerror=e=>{
+      if(e.error==='not-allowed'){
+        on=false;
+        msg.textContent='اضغطي على الوجه واسمحي بالمايك';
+      }
+      if(rec===r) rec=null;
+    };
+    r.start();
+  }catch(e){ rec=null; }
 }
-setInterval(listen,700);
+setInterval(listen,800);
+
 function handle(t){
-  if(micOff)return;
+  if(micOff || !t) return;
   const called=t.includes('فهد');
-  if(!called&&performance.now()>awakeUntil)return;
-  const text=t.replace(/(يا )?فهد/g,'').trim();
-  if(!text){mood('happy');say('سم، آمريني');return}
-  forced=/[أا]حبك|حبيبي|كفو/.test(text)?'love':/[أا]كرهك/.test(text)?'sad':'';
-  if(!local(text))think(text);
+  if(!called && performance.now()>awakeUntil) return;
+
+  const text=t.replace(/(يا )?فهد/gi,'').trim();
+  if(!text){
+    mood('happy');
+    speak('سم، آمريني');
+    return;
+  }
+
+  forced=/[أا]حبك|حبيبي|كفو/.test(text) ? 'love' :
+         /[أا]كرهك/.test(text) ? 'sad' : '';
+
+  if(!local(text)) think(text);
 }
+
 $('mute').onclick=()=>{
   micOff=!micOff;
-  if(micOff)rec?.abort();else{on=true;listen()}
-  $('mute').textContent=micOff?'شغل المايك':'اكتم المايك';
-  msg.textContent=micOff?'المايك مكتوم':'أسمعك';
-};
-$('camBtn').onclick=async()=>{
-  if(cam.srcObject){
-    cam.srcObject.getTracks().forEach(t=>t.stop());cam.srcObject=null;face.style.transform='';
-  }else{
-    try{cam.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});await cam.play()}
-    catch(e){msg.textContent='ما قدرت أشغل الكاميرا';return}
-  }
-  $('camBtn').textContent=cam.srcObject?'طفي الكاميرا':'شغل الكاميرا';
+  if(micOff) rec?.abort();
+  else { on=true; listen(); }
+  $('mute').textContent=micOff ? 'شغل المايك' : 'اكتم المايك';
+  msg.textContent=micOff ? 'المايك مكتوم' : 'أسمعك';
 };
 
-// حركات عشوائية إذا ما أحد كلمه
+// ===== تتبع الوجه =====
+let detector=null;
+let lastFrame=-1, seen=0, away=false, tx=0, ty=0, cx=0, cy=0;
+const awayPhrases=['وينك؟','رجعتي؟','اشتقت لك','خليني أشوفك','تغيبتِ'];
+
+$('camBtn').onclick=async()=>{
+  if(cam.srcObject){
+    try{ cam.srcObject.getTracks().forEach(t=>t.stop()); }catch(e){}
+    cam.srcObject=null;
+    tx=0; ty=0;
+  }else{
+    try{
+      cam.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user', width:{ideal:640}, height:{ideal:480}}});
+      await cam.play();
+      lastFrame=-1;
+      seen=performance.now();
+      away=false;
+      speak('رجعت أشوفك','happy');
+    }catch(e){
+      msg.textContent='ما قدرت أشغل الكاميرا، اسمحي لها من الإعدادات';
+      return;
+    }
+  }
+  $('camBtn').textContent=cam.srcObject ? 'طفي الكاميرا' : 'شغل الكاميرا';
+};
+
+// ===== الحركات =====
 const eyes=[...document.querySelectorAll('.eye')];
-const smooth=ms=>({duration:ms*1.4,easing:'cubic-bezier(.45,.05,.35,1)'});
+const smooth=ms=>({duration:ms*1.55, easing:'cubic-bezier(0.33, 0.0, 0.20, 1)'});
 const both=(frames,ms)=>eyes.forEach(e=>e.animate(frames,smooth(ms)));
 const whole=(frames,ms)=>face.animate(frames,smooth(ms));
-const flash=(m,ms=2500)=>mood(m,ms);
+const flash=(m,ms=2000)=>mood(m,ms);
+
 const moves=[
-  ()=>whole({translate:['0','-22vw','-22vw','22vw','22vw','0']},2600),
-  ()=>whole({translate:['0','0 -15vh','0','0 -8vh','0']},900),
-  ()=>whole({rotate:['0deg','360deg']},1100),
-  ()=>whole({rotate:['0deg','-18deg','18deg','-18deg','18deg','0deg']},1800),
-  ()=>whole({scale:['1','1.35','1']},1200),
-  ()=>whole({scale:['1','.3','1.15','1']},1300),
-  ()=>eyes[0].animate({scale:['1','1 .08','1']},450),
-  ()=>eyes[1].animate({scale:['1','1 .08','1']},450),
-  ()=>both({scale:['1','1 .08','1','1 .08','1']},600),
-  ()=>both({translate:['0','6vw 0','0 -6vw','-6vw 0','0 6vw','0']},1600),
-  ()=>eyes.forEach((e,i)=>e.animate({translate:['0',`0 ${i?8:-8}vw`,`0 ${i?-8:8}vw`,'0']},1200)),
-  ()=>both({scale:['1','1.3 .5','.7 1.3','1']},1000),
-  ()=>flash('happy'),()=>flash('love'),()=>flash('wow'),()=>flash('shy'),
-  ()=>flash('confused'),()=>flash('laugh'),()=>flash('think'),()=>flash('sleep',3000)
+  ()=>whole({translate:['0','-18vw','-18vw','18vw','18vw','0']},2400),
+  ()=>whole({translate:['0','0 -12vh','0','0 -6vh','0']},900),
+  ()=>whole({rotate:['0deg','360deg']},1200),
+  ()=>whole({rotate:['0deg','-14deg','14deg','-14deg','14deg','0deg']},1700),
+  ()=>whole({scale:['1','1.28','1']},1100),
+  ()=>whole({scale:['1','.35','1.12','1']},1300),
+  ()=>whole({translate:['0','7vw','-7vw','0'],rotate:['0','6deg','-6deg','0']},1500),
+  ()=>eyes[0].animate({scale:['1','1 .08','1']},420),
+  ()=>eyes[1].animate({scale:['1','1 .08','1']},420),
+  ()=>both({scale:['1','1 .08','1','1 .08','1']},580),
+  ()=>both({translate:['0','5vw 0','0 -5vw','-5vw 0','0 5vw','0']},1500),
+  ()=>eyes.forEach((e,i)=>e.animate({translate:['0',`0 ${i?7:-7}vw`,`0 ${i?-7:7}vw`,'0']},1100)),
+  ()=>both({scale:['1','1.25 .55','.75 1.25','1']},950),
+  ()=>both({scale:['1','.85 1.15','1.15 .85','1']},850),
+  ()=>whole({rotate:['0','18deg','-18deg','0']},950),
+  ()=>flash('happy'),
+  ()=>flash('love'),
+  ()=>flash('wow'),
+  ()=>flash('shy'),
+  ()=>flash('confused'),
+  ()=>flash('laugh'),
+  ()=>flash('think'),
+  ()=>flash('sleep',2600),
+  ()=>{flash('happy',1600); rain(['✨'])},
+  ()=>{flash('love',1800); rain(['💗'])},
+  ()=>{
+    whole({rotate:['0','-10deg','10deg','0']},850);
+    setTimeout(()=>both({scale:['1','1.12','1']},450),350);
+  },
+  ()=>{
+    flash('wow',1800);
+    whole({scale:['1','1.2','1']},650);
+  },
+  ()=>{
+    both({translate:['0','3.5vw','-3.5vw','0']},750);
+    setTimeout(()=>flash('laugh',1400),500);
+  },
+  ()=>{
+    whole({translate:['0','-8vw','8vw','0']},1100);
+    mood('happy',1400);
+  },
+  ()=>{
+    eyes[0].animate({rotate:['0','-15deg','0']},650);
+    eyes[1].animate({rotate:['0','15deg','0']},650);
+    setTimeout(()=>flash('confused',1600),450);
+  },
+  ()=>{
+    whole({scale:['1','.88','1.15','1']},1000);
+  },
+  ()=>{
+    flash('shy',2000);
+    face.animate({translate:['0','0 3.5vh','0']},{duration:550});
+  }
 ];
+
 let lastMove=-1;
 setInterval(()=>{
   const now=performance.now();
-  if(!on||busy||pending||speechSynthesis.speaking||now<held||now<awakeUntil)return;
-  if(!cam.srcObject)face.classList.remove('happy','sad','sleep','wow','love','think','angry','laugh','shy','confused');
-  let i;do{i=Math.floor(Math.random()*moves.length)}while(i===lastMove);
+  if(!on || busy || pending>0 || speechSynthesis.speaking || now<held || now<awakeUntil || focusMode) return;
+  if(!cam.srcObject) face.classList.remove('happy','sad','sleep','wow','love','think','angry','laugh','shy','confused');
+
+  const doDouble=Math.random()<0.16;
+  let i;
+  do{i=Math.floor(Math.random()*moves.length)}while(i===lastMove);
   moves[lastMove=i]();
-},3500);
+
+  if(doDouble){
+    setTimeout(()=>{
+      if(performance.now()<held || focusMode) return;
+      let j;
+      do{j=Math.floor(Math.random()*moves.length)}while(j===lastMove);
+      moves[lastMove=j]();
+    },1200+Math.random()*700);
+  }
+},3300);
+
+// تذكير خفيف
+setInterval(()=>{
+  if(!on || focusMode || busy || pending || performance.now()<awakeUntil) return;
+  if(Math.random()<0.25){
+    speak(pick(['تذكير بسيط: قومي تمشي شوي','ما نسيت تشربي ماء؟','خذ نفس عميق']),'think');
+  }
+}, 19*60*1000);
 
 $('go').onclick=async()=>{
   $('go').disabled=true;
   on=true;
-  window.DeviceMotionEvent?.requestPermission?.().catch(()=>{});
-  ac=new (window.AudioContext||window.webkitAudioContext)();ac.resume();
-  say('يا هلا، ناديني فهد');
+  try{ window.DeviceMotionEvent?.requestPermission?.(); }catch(e){}
+
   try{
-    cam.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});
+    ac=new (window.AudioContext||window.webkitAudioContext)();
+    await ac.resume();
+  }catch(e){
+    msg.textContent='مشكلة في الصوت، جربي مرة ثانية';
+    $('go').disabled=false;
+    return;
+  }
+
+  speak(timeGreeting()+'، ناديني فهد','happy');
+
+  try{
+    cam.srcObject=await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:'user', width:{ideal:640}, height:{ideal:480}}
+    });
     await cam.play();
+
     const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
     const {FaceDetector,FilesetResolver}=await import(base+'/vision_bundle.mjs');
     const files=await FilesetResolver.forVisionTasks(base+'/wasm');
-    const detector=await FaceDetector.createFromOptions(files,{
-      baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite'},
-      runningMode:'VIDEO'});
-    $('go').hidden=true;$('tools').hidden=false;
-    let seen=performance.now(), last=-1, away=false, tx=0, ty=0, cx=0, cy=0;
+    detector=await FaceDetector.createFromOptions(files,{
+      baseOptions:{
+        modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite'
+      },
+      runningMode:'VIDEO'
+    });
+
+    $('go').hidden=true;
+    $('tools').hidden=false;
+
+    seen=performance.now();
+    lastFrame=-1;
+    away=false;
+    tx=0; ty=0; cx=0; cy=0;
+
     (function loop(){
-      if(cam.currentTime!==last){
-        last=cam.currentTime;
-        const now=performance.now();
-        const d=detector.detectForVideo(cam,now).detections[0];
-        if(d){
-          const b=d.boundingBox;
-          const x=1-2*(b.originX+b.width/2)/cam.videoWidth;
-          const y=2*(b.originY+b.height/2)/cam.videoHeight-1;
-          tx=x*12;ty=y*12;
-          if(away){away=false;mood('happy');say('رجعتي!')}
-          seen=now;
+      if(cam.srcObject && cam.videoWidth>0 && detector){
+        if(cam.currentTime!==lastFrame){
+          lastFrame=cam.currentTime;
+          const now=performance.now();
+          try{
+            const dets=detector.detectForVideo(cam,now);
+            const d=dets?.detections?.[0];
+            if(d){
+              const b=d.boundingBox;
+              const x=1-2*(b.originX+b.width/2)/cam.videoWidth;
+              const y=2*(b.originY+b.height/2)/cam.videoHeight-1;
+              tx=x*9.2;
+              ty=y*9.2;
+              if(away){
+                away=false;
+                mood('happy');
+                speak(pick(awayPhrases),'happy');
+              }
+              seen=now;
+            }
+          }catch(err){}
+          if(now>held){
+            away=now-seen>170000;
+            face.classList.remove('happy','sad','sleep','wow','love','think','angry','laugh','shy','confused');
+            face.classList.toggle('sleep',away);
+          }
         }
-        if(now>held){
-          away=now-seen>180000;
-          face.classList.remove('happy','sad','sleep','wow','love','think','angry','laugh','shy','confused');
-          face.classList.toggle('sleep',away);
-        }
+      }else{
+        tx*=0.91;
+        ty*=0.91;
+        if(Math.abs(tx)<0.04) tx=0;
+        if(Math.abs(ty)<0.04) ty=0;
       }
-      if(!cam.srcObject){tx=0;ty=0}
-      cx+=(tx-cx)*.09;cy+=(ty-cy)*.09;
-      face.style.transform=`translate(${cx}vw,${cy}vh)`;
+
+      const ease=0.12;
+      cx+=(tx-cx)*ease;
+      cy+=(ty-cy)*ease;
+      cx=Math.max(-16,Math.min(16,cx));
+      cy=Math.max(-12,Math.min(12,cy));
+
+      face.style.transform=`translate3d(${cx}vw,${cy}vh,0)`;
       requestAnimationFrame(loop);
     })();
-    navigator.wakeLock?.request('screen').catch(()=>{});
+
+    try{ navigator.wakeLock?.request('screen'); }catch(e){}
   }catch(e){
-    msg.textContent='ما اشتغلت الكاميرا. اسمحي بها وحاولي مرة ثانية';
+    console.warn(e);
+    msg.textContent='ما اشتغلت الكاميرا. اسمحي بها من الإعدادات وحاولي مرة ثانية';
     $('go').disabled=false;
   }
 };
